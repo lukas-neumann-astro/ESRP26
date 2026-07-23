@@ -63,7 +63,7 @@ def load_cloud(ecsv_file):
     quantities that are used throughout both notebooks.
 
     The PyStructure database stores the dust-based gas surface density
-    (``BAND_SIGMAGAS``) and dust temperature (``BAND_TDUST``) derived from
+    (``MAP_SIGMAGAS``) and dust temperature (``MAP_TDUST``) derived from
     far-infrared/submm SED fitting. This function converts these into the
     quantities commonly used for the regression:
 
@@ -85,8 +85,8 @@ def load_cloud(ecsv_file):
     t = Table.read(ecsv_file)
 
     # --- H2 column density from the dust-based gas surface density -----
-    t['N(H2)'] = t['BAND_SIGMAGAS'] * SDGAS_TO_NH2
-    t['e_N(H2)'] = t['EBAND_SIGMAGAS'] * SDGAS_TO_NH2
+    t['N(H2)'] = t['MAP_SIGMAGAS'] * SDGAS_TO_NH2
+    t['e_N(H2)'] = t['EMAP_SIGMAGAS'] * SDGAS_TO_NH2
     t['log_N(H2)'] = np.log10(t['N(H2)'].value)
 
     # --- visual extinction (same conversion as Gratier et al. 2021) ----
@@ -94,8 +94,8 @@ def load_cloud(ecsv_file):
     t['e_Av'] = t['e_N(H2)'] / AV_TO_NH2
 
     # --- dust temperature -----------------------------------------------
-    t['Tdust'] = t['BAND_TDUST']
-    t['e_Tdust'] = t['EBAND_TDUST']
+    t['Tdust'] = t['MAP_TDUST']
+    t['e_Tdust'] = t['EMAP_TDUST']
     t['log_Tdust'] = np.log10(t['Tdust'].value)
 
     # --- interstellar radiation field strength --------------------------
@@ -154,6 +154,58 @@ def get_feature_columns(target, lines=None, moments=None):
     return columns
 
 
+def get_spectral_features(target, lines=None):
+    """Build the list of table columns to use for the neural network
+    regression: the ``target`` column followed by the requested
+    line spectral window (e.g. SPEC_CO10)
+
+    Parameters
+    ----------
+    target : str
+        Name of the column to be predicted (e.g. ``'log_N(H2)'`` or
+        ``'log_G0'``). It is placed first in the returned list so it can
+        easily be used as the ``target`` argument of ``pycaret.setup``.
+    lines : list of str, optional
+        Molecular line names. Defaults to ``DEFAULT_LINES``.
+
+    Returns
+    -------
+    list of str"""
+
+    lines = DEFAULT_LINES if lines is None else lines
+
+    columns = [target]
+    for line in lines:
+            columns.append(f'SPEC_{line}')
+    return columns
+
+
+def get_shuff_spectral_features(target, lines=None):
+    """Build the list of table columns to use for the neural network
+    regression: the ``target`` column followed by the requested
+    line spectral window (e.g. SPEC_CO10) - this function retrieves 
+    spectra that are shuffled so that the central line peak is at 0 km/s
+
+    Parameters
+    ----------
+    target : str
+        Name of the column to be predicted (e.g. ``'log_N(H2)'`` or
+        ``'log_G0'``). It is placed first in the returned list so it can
+        easily be used as the ``target`` argument of ``pycaret.setup``.
+    lines : list of str, optional
+        Molecular line names. Defaults to ``DEFAULT_LINES``.
+
+    Returns
+    -------
+    list of str"""
+
+    lines = DEFAULT_LINES if lines is None else lines
+
+    columns = [target]
+    for line in lines:
+            columns.append(f'SPEC_SHUFF_{line}')
+    return columns
+
 # ----------------------------------------------------------------------
 # plotting
 # ----------------------------------------------------------------------
@@ -192,13 +244,13 @@ def plot_map(table, column, label=None, cmap='viridis', ax=None,
     else:
         fig = ax.figure
 
-    im = ax.scatter(table['ra_deg'], table['dec_deg'], c=table[column],
+    im = ax.scatter(table['RA'], table['DEC'], c=table[column],
                      cmap=cmap, marker='h', s=hex_size, vmin=vmin, vmax=vmax)
     fig.colorbar(im, ax=ax, label=label if label is not None else column)
 
     if show_av_contours and 'N(H2)' in table.colnames:
         contour_levels = np.array([2, 6, 15]) * AV_TO_NH2.value
-        ax.tricontour(table['ra_deg'], table['dec_deg'], table['N(H2)'],
+        ax.tricontour(table['RA'], table['DEC'], table['N(H2)'],
                        levels=contour_levels, colors='k', linewidths=0.5)
 
     ax.set_xlabel('Right ascension (deg)')
@@ -297,7 +349,7 @@ def plot_scatter_and_residuals(y_true, y_pred, label='y', unit=None,
 
 
 def plot_prediction_maps(table, y_true, y_pred, label='y', unit=None,
-                           hex_size=15, cmap='viridis', savepath=None):
+                           hex_size=15, cmap='viridis', savepath=None, axs = None):
     """
     Side-by-side maps of the true data, the model prediction, and the
     residuals (prediction - true), overplotted with contours of visual
@@ -319,12 +371,14 @@ def plot_prediction_maps(table, y_true, y_pred, label='y', unit=None,
         Colormap for the true-data and prediction panels.
     savepath : str, optional
         If given, the figure is saved to this path.
+    axs: matplotlib axs object of shape (3,), optional
+        If given, the plots are made onto pre-defined axes
     """
     x, y = np.asarray(y_true), np.asarray(y_pred)
     residuals = y - x
 
-    xlim = (np.nanmax(table['ra_deg']) - 1 / 60, np.nanmin(table['ra_deg']) + 1 / 60)
-    ylim = (np.nanmin(table['dec_deg']) + 1 / 60, np.nanmax(table['dec_deg']) - 1 / 60)
+    xlim = (np.nanmax(table['RA']) - 1 / 60, np.nanmin(table['RA']) + 1 / 60)
+    ylim = (np.nanmin(table['DEC']) + 1 / 60, np.nanmax(table['DEC']) - 1 / 60)
 
     if unit is not None:
         cbar_true = r'$\log_{10}(%s^\mathrm{true}\,/\,%s)$' % (label, unit)
@@ -340,29 +394,33 @@ def plot_prediction_maps(table, y_true, y_pred, label='y', unit=None,
 
     contour_levels = np.array([2, 6, 15]) * AV_TO_NH2.value
 
-    fig = plt.figure(figsize=(14, 5.5))
-    fig.subplots_adjust(wspace=0.05)
-    ax1, ax2, ax3 = (fig.add_subplot(1, 3, i) for i in (1, 2, 3))
+    if axs is None:
+        fig = plt.figure(figsize=(14, 5.5))
+        fig.subplots_adjust(wspace=0.05)
+        ax1, ax2, ax3 = (fig.add_subplot(1, 3, i) for i in (1, 2, 3))
+    else:
+        ax1, ax2, ax3 = axs
+        fig = ax1.figure
 
     vmin, vmax = np.nanmin(x), np.nanmax(x)
 
-    im1 = ax1.scatter(table['ra_deg'], table['dec_deg'], c=x, marker='h',
+    im1 = ax1.scatter(table['RA'], table['DEC'], c=x, marker='h',
                        s=hex_size, cmap=cmap, vmin=vmin, vmax=vmax)
     cbar1 = fig.colorbar(im1, ax=ax1, label=cbar_true, location='top')
     cbar1.ax.get_xaxis().labelpad = 10
 
-    im2 = ax2.scatter(table['ra_deg'], table['dec_deg'], c=y, marker='h',
+    im2 = ax2.scatter(table['RA'], table['DEC'], c=y, marker='h',
                        s=hex_size, cmap=cmap, vmin=vmin, vmax=vmax)
     cbar2 = fig.colorbar(im2, ax=ax2, label=cbar_pred, location='top')
     cbar2.ax.get_xaxis().labelpad = 10
 
-    im3 = ax3.scatter(table['ra_deg'], table['dec_deg'], c=residuals, marker='h',
+    im3 = ax3.scatter(table['RA'], table['DEC'], c=residuals, marker='h',
                        s=hex_size, cmap='coolwarm', vmin=-0.5, vmax=0.5)
     cbar3 = fig.colorbar(im3, ax=ax3, label=cbar_res, location='top')
     cbar3.ax.get_xaxis().labelpad = 10
 
     for ax in (ax1, ax2, ax3):
-        ax.tricontour(table['ra_deg'], table['dec_deg'], table['N(H2)'],
+        ax.tricontour(table['RA'], table['DEC'], table['N(H2)'],
                        levels=contour_levels, colors='k', linewidths=0.5)
         ax.axis('equal')
         ax.set_xlim(xlim)
@@ -382,4 +440,5 @@ def plot_prediction_maps(table, y_true, y_pred, label='y', unit=None,
 
     if savepath is not None:
         fig.savefig(savepath, bbox_inches='tight')
-    plt.show()
+    if axs is None:
+        plt.show()
